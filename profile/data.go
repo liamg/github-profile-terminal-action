@@ -1,14 +1,10 @@
 package profile
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"net/http"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/go-github/v43/github"
@@ -88,294 +84,314 @@ type Data struct {
 	Repos []Repo
 }
 
+const dateKey = "2006-01-02"
+
 func (p *Profile) collect(ctx context.Context, login string, st *State) (*Data, error) {
 	now := time.Now().UTC()
 	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, -(Days - 1))
 
-	user, _, err := p.gh.Users.Get(ctx, login)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get user: %w", err)
-	}
+	d := &Data{Start: start, End: now}
 
-	d := &Data{
-		Login:     user.GetLogin(),
-		Name:      user.GetName(),
-		Blog:      user.GetBlog(),
-		Followers: user.GetFollowers(),
-		Start:     start,
-		End:       now,
-	}
-
-	if d.Contributions, err = p.contributions(ctx, login, start, now); err != nil {
-		return nil, err
-	}
-
-	repos, err := p.getOwnedRepos(ctx, login)
+	userID, err := p.userAndContributions(ctx, login, d)
 	if err != nil {
 		return nil, err
 	}
 
-	recent, latest, err := p.stars(ctx, repos, start)
+	starsByDay, err := p.reposAndStars(ctx, login, d)
 	if err != nil {
 		return nil, err
 	}
-	d.LatestStar = latest
 	d.Stars = make(Series, Days)
 	for i := range d.Stars {
-		v := recent.byDay[start.AddDate(0, 0, i).Format(dateKey)]
+		v := starsByDay[start.AddDate(0, 0, i).Format(dateKey)]
 		d.Stars[i] = &v
 	}
 
-	if d.LatestCommit, err = p.latestPublicCommit(ctx, login); err != nil {
-		return nil, err
+	if err := p.extraRepo(ctx, d); err != nil {
+		fmt.Printf("Warning: could not load extra repo: %s\n", err)
+	}
+	sort.SliceStable(d.Repos, func(i, j int) bool { return d.Repos[i].Stars > d.Repos[j].Stars })
+
+	if d.LatestCommit, err = p.latestPublicCommit(ctx, login, userID, start, now); err != nil {
+		fmt.Printf("Warning: could not find latest commit: %s\n", err)
 	}
 
 	newest, err := p.newestFollower(ctx, login, d.Followers)
 	if err != nil {
-		return nil, err
+		fmt.Printf("Warning: could not find newest follower: %s\n", err)
 	}
 	st.recordFollowers(now, d.Followers, newest)
 	d.NewFollowers = st.followerDeltas(start, Days)
 	if st.LatestFollower != nil {
-		d.LatestFollower = &Follower{
-			Login:  st.LatestFollower.Login,
-			Number: d.Followers,
-			Seen:   st.LatestFollower.Seen,
-		}
+		d.LatestFollower = &Follower{Login: st.LatestFollower.Login, Number: d.Followers, Seen: st.LatestFollower.Seen}
 	}
 
-	for _, r := range repos {
-		if r.GetPrivate() || r.GetFork() {
-			continue
-		}
-		rs := recent.byRepo[r.GetName()]
-		d.Repos = append(d.Repos, Repo{
-			Owner:       r.GetOwner().GetLogin(),
-			Name:        r.GetName(),
-			Description: r.GetDescription(),
-			Language:    r.GetLanguage(),
-			Archived:    r.GetArchived(),
-			Stars:       r.GetStargazersCount(),
-			RecentStars: &rs,
-			URL:         r.GetHTMLURL(),
-		})
-	}
-
-	if p.config.ExtraRepo != "" {
-		if owner, name, ok := strings.Cut(p.config.ExtraRepo, "/"); ok {
-			if r, _, err := p.gh.Repositories.Get(ctx, owner, name); err == nil && !r.GetPrivate() {
-				desc := r.GetDescription()
-				if p.config.ExtraRepoDescription != "" {
-					desc = p.config.ExtraRepoDescription
-				}
-				d.Repos = append(d.Repos, Repo{
-					Owner:       owner,
-					Name:        r.GetName(),
-					Description: desc,
-					Language:    r.GetLanguage(),
-					Archived:    r.GetArchived(),
-					Stars:       r.GetStargazersCount(),
-					URL:         r.GetHTMLURL(),
-				})
-			}
-		}
-	}
-
-	sort.SliceStable(d.Repos, func(i, j int) bool { return d.Repos[i].Stars > d.Repos[j].Stars })
 	return d, nil
 }
 
-const dateKey = "2006-01-02"
-
-// contributions returns contributions per day (all types, including private ones the user has chosen to show).
-func (p *Profile) contributions(ctx context.Context, login string, from, to time.Time) (Series, error) {
-	const query = `query($login:String!,$from:DateTime!,$to:DateTime!){user(login:$login){contributionsCollection(from:$from,to:$to){contributionCalendar{weeks{contributionDays{date contributionCount}}}}}}`
-	body, _ := json.Marshal(map[string]interface{}{
-		"query": query,
-		"variables": map[string]string{
-			"login": login,
-			"from":  from.Format(time.RFC3339),
-			"to":    to.Format(time.RFC3339),
-		},
-	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.github.com/graphql", bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if p.token != "" {
-		req.Header.Set("Authorization", "bearer "+p.token)
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("graphql request failed: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
+// userAndContributions loads the profile basics and contributions per day (all types, including private ones
+// the user has chosen to show on their profile). It returns the user's node ID.
+func (p *Profile) userAndContributions(ctx context.Context, login string, d *Data) (string, error) {
+	const query = `query($login:String!,$from:DateTime!,$to:DateTime!){user(login:$login){
+id login name websiteUrl followers{totalCount}
+contributionsCollection(from:$from,to:$to){contributionCalendar{weeks{contributionDays{date contributionCount}}}}}}`
 	var out struct {
-		Data struct {
-			User struct {
-				ContributionsCollection struct {
-					ContributionCalendar struct {
-						Weeks []struct {
-							ContributionDays []struct {
-								Date              string `json:"date"`
-								ContributionCount int    `json:"contributionCount"`
-							} `json:"contributionDays"`
-						} `json:"weeks"`
-					} `json:"contributionCalendar"`
-				} `json:"contributionsCollection"`
-			} `json:"user"`
-		} `json:"data"`
-		Errors []struct {
-			Message string `json:"message"`
-		} `json:"errors"`
+		User struct {
+			ID         string `json:"id"`
+			Login      string `json:"login"`
+			Name       string `json:"name"`
+			WebsiteURL string `json:"websiteUrl"`
+			Followers  struct {
+				TotalCount int `json:"totalCount"`
+			} `json:"followers"`
+			ContributionsCollection struct {
+				ContributionCalendar struct {
+					Weeks []struct {
+						ContributionDays []struct {
+							Date              string `json:"date"`
+							ContributionCount int    `json:"contributionCount"`
+						} `json:"contributionDays"`
+					} `json:"weeks"`
+				} `json:"contributionCalendar"`
+			} `json:"contributionsCollection"`
+		} `json:"user"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return nil, fmt.Errorf("failed to decode graphql response (status %d): %w", resp.StatusCode, err)
+	err := p.graphql(ctx, query, map[string]interface{}{
+		"login": login,
+		"from":  d.Start.Format(time.RFC3339),
+		"to":    d.End.Format(time.RFC3339),
+	}, &out)
+	if err != nil {
+		return "", fmt.Errorf("failed to load user and contributions: %w", err)
 	}
-	if len(out.Errors) > 0 {
-		return nil, fmt.Errorf("graphql error: %s", out.Errors[0].Message)
-	}
+	u := out.User
+	d.Login, d.Name, d.Blog, d.Followers = u.Login, u.Name, u.WebsiteURL, u.Followers.TotalCount
 
 	byDay := map[string]int{}
-	for _, w := range out.Data.User.ContributionsCollection.ContributionCalendar.Weeks {
+	for _, w := range u.ContributionsCollection.ContributionCalendar.Weeks {
 		for _, day := range w.ContributionDays {
 			byDay[day.Date] = day.ContributionCount
 		}
 	}
-	s := make(Series, Days)
-	for i := range s {
-		if v, ok := byDay[from.AddDate(0, 0, i).Format(dateKey)]; ok {
+	d.Contributions = make(Series, Days)
+	for i := range d.Contributions {
+		if v, ok := byDay[d.Start.AddDate(0, 0, i).Format(dateKey)]; ok {
 			v := v
-			s[i] = &v
+			d.Contributions[i] = &v
 		}
 	}
-	return s, nil
+	return u.ID, nil
 }
 
-type recentStars struct {
-	byDay  map[string]int
-	byRepo map[string]int
+type stargazerPage struct {
+	PageInfo struct {
+		HasNextPage bool   `json:"hasNextPage"`
+		EndCursor   string `json:"endCursor"`
+	} `json:"pageInfo"`
+	Edges []struct {
+		StarredAt time.Time `json:"starredAt"`
+		Node      struct {
+			Login string `json:"login"`
+		} `json:"node"`
+	} `json:"edges"`
 }
 
-// stars walks each public repo's stargazers from newest to oldest until it passes the start of the window.
-func (p *Profile) stars(ctx context.Context, repos []*github.Repository, since time.Time) (*recentStars, *Star, error) {
-	res := &recentStars{byDay: map[string]int{}, byRepo: map[string]int{}}
-	var latest *Star
-	var mu sync.Mutex
-	var firstErr error
+type repoNode struct {
+	Name  string `json:"name"`
+	Owner struct {
+		Login string `json:"login"`
+	} `json:"owner"`
+	Description     string `json:"description"`
+	PrimaryLanguage *struct {
+		Name string `json:"name"`
+	} `json:"primaryLanguage"`
+	IsArchived     bool          `json:"isArchived"`
+	IsPrivate      bool          `json:"isPrivate"`
+	URL            string        `json:"url"`
+	StargazerCount int           `json:"stargazerCount"`
+	Stargazers     stargazerPage `json:"stargazers"`
+}
 
-	sem := make(chan struct{}, 8)
-	var wg sync.WaitGroup
-	for _, r := range repos {
-		if r.GetPrivate() || r.GetFork() || r.GetStargazersCount() == 0 {
-			continue
+func (r repoNode) toRepo() Repo {
+	repo := Repo{
+		Owner:       r.Owner.Login,
+		Name:        r.Name,
+		Description: r.Description,
+		Archived:    r.IsArchived,
+		Stars:       r.StargazerCount,
+		URL:         r.URL,
+	}
+	if r.PrimaryLanguage != nil {
+		repo.Language = r.PrimaryLanguage.Name
+	}
+	return repo
+}
+
+// stargazers newest first: nested in the repo list only a few are fetched per repo, as GitHub slows down quickly with more.
+const stargazersFragment = `stargazers(first:$n,after:$after,orderBy:{field:STARRED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} edges{starredAt node{login}}}`
+
+// reposAndStars loads the user's public, non-fork repos and every star they received within the window.
+func (p *Profile) reposAndStars(ctx context.Context, login string, d *Data) (map[string]int, error) {
+	const query = `query($login:String!,$cursor:String,$n:Int!,$after:String){user(login:$login){
+repositories(first:20,after:$cursor,ownerAffiliations:OWNER,privacy:PUBLIC,isFork:false,orderBy:{field:STARGAZERS,direction:DESC}){
+pageInfo{hasNextPage endCursor}
+nodes{name owner{login} description primaryLanguage{name} isArchived isPrivate url stargazerCount ` + stargazersFragment + `}}}}`
+
+	byDay := map[string]int{}
+	var cursor *string
+	for {
+		var out struct {
+			User struct {
+				Repositories struct {
+					PageInfo struct {
+						HasNextPage bool   `json:"hasNextPage"`
+						EndCursor   string `json:"endCursor"`
+					} `json:"pageInfo"`
+					Nodes []repoNode `json:"nodes"`
+				} `json:"repositories"`
+			} `json:"user"`
 		}
-		r := r
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-
-			owner, name := r.GetOwner().GetLogin(), r.GetName()
-			for page := (r.GetStargazersCount() + 99) / 100; page >= 1; page-- {
-				list, _, err := p.gh.Activity.ListStargazers(ctx, owner, name, &github.ListOptions{PerPage: 100, Page: page})
-				if err != nil {
-					mu.Lock()
-					if firstErr == nil {
-						firstErr = fmt.Errorf("failed to list stargazers for %s: %w", name, err)
-					}
-					mu.Unlock()
-					return
-				}
-				done := len(list) == 0
-				mu.Lock()
-				for _, sg := range list {
-					when := sg.GetStarredAt().Time
-					if when.Before(since) {
-						done = true
-						continue
-					}
-					res.byDay[when.UTC().Format(dateKey)]++
-					res.byRepo[name]++
-					if latest == nil || when.After(latest.When) {
-						latest = &Star{Login: sg.GetUser().GetLogin(), Repo: owner + "/" + name, When: when.UTC()}
-					}
-				}
-				mu.Unlock()
-				if done {
-					return
-				}
+		if err := p.graphql(ctx, query, map[string]interface{}{"login": login, "cursor": cursor, "n": 5, "after": nil}, &out); err != nil {
+			return nil, fmt.Errorf("failed to load repositories: %w", err)
+		}
+		reachedUnstarred := false
+		for _, node := range out.User.Repositories.Nodes {
+			if node.IsPrivate {
+				continue
 			}
-		}()
-	}
-	wg.Wait()
-	return res, latest, firstErr
-}
-
-// latestPublicCommit finds the newest commit by the user across the public repos in their recent public activity.
-// The public events feed only covers public repos, but it can lag behind merges, so each repo's default branch is checked.
-func (p *Profile) latestPublicCommit(ctx context.Context, login string) (*Commit, error) {
-	events, _, err := p.gh.Activity.ListEventsPerformedByUser(ctx, login, true, &github.ListOptions{PerPage: 100})
-	if err != nil {
-		return nil, fmt.Errorf("failed to list public events: %w", err)
-	}
-	profileRepo := login + "/" + login
-	var repos []string
-	seen := map[string]bool{}
-	for _, ev := range events {
-		name := ev.GetRepo().GetName()
-		if !ev.GetPublic() || seen[name] || strings.EqualFold(name, profileRepo) {
-			continue
+			if node.StargazerCount == 0 {
+				reachedUnstarred = true
+			}
+			recent, err := p.countStars(ctx, node, d, byDay)
+			if err != nil {
+				return nil, err
+			}
+			repo := node.toRepo()
+			repo.RecentStars = &recent
+			d.Repos = append(d.Repos, repo)
 		}
-		switch ev.GetType() {
-		case "PushEvent", "PullRequestEvent", "CreateEvent":
-		default:
-			continue
-		}
-		seen[name] = true
-		repos = append(repos, name)
-		if len(repos) == 5 {
+		if !out.User.Repositories.PageInfo.HasNextPage || reachedUnstarred {
 			break
 		}
+		c := out.User.Repositories.PageInfo.EndCursor
+		cursor = &c
 	}
+	return byDay, nil
+}
 
+// countStars counts a repo's stars within the window (stargazers come newest first), fetching more pages when needed.
+func (p *Profile) countStars(ctx context.Context, node repoNode, d *Data, byDay map[string]int) (int, error) {
+	const query = `query($owner:String!,$name:String!,$n:Int!,$after:String){repository(owner:$owner,name:$name){` + stargazersFragment + `}}`
+	page := node.Stargazers
+	var count int
+	for {
+		reachedStart := false
+		for _, e := range page.Edges {
+			when := e.StarredAt.UTC()
+			if when.Before(d.Start) {
+				reachedStart = true
+				continue
+			}
+			byDay[when.Format(dateKey)]++
+			count++
+			if d.LatestStar == nil || when.After(d.LatestStar.When) {
+				d.LatestStar = &Star{Login: e.Node.Login, Repo: node.Owner.Login + "/" + node.Name, When: when}
+			}
+		}
+		if reachedStart || !page.PageInfo.HasNextPage {
+			return count, nil
+		}
+		var out struct {
+			Repository struct {
+				Stargazers stargazerPage `json:"stargazers"`
+			} `json:"repository"`
+		}
+		err := p.graphql(ctx, query, map[string]interface{}{"owner": node.Owner.Login, "name": node.Name, "n": 100, "after": page.PageInfo.EndCursor}, &out)
+		if err != nil {
+			return 0, fmt.Errorf("failed to load stargazers for %s: %w", node.Name, err)
+		}
+		page = out.Repository.Stargazers
+	}
+}
+
+func (p *Profile) extraRepo(ctx context.Context, d *Data) error {
+	if p.config.ExtraRepo == "" {
+		return nil
+	}
+	owner, name, ok := strings.Cut(p.config.ExtraRepo, "/")
+	if !ok {
+		return fmt.Errorf("extra_repo should look like owner/name, got %q", p.config.ExtraRepo)
+	}
+	const query = `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){name owner{login} description primaryLanguage{name} isArchived isPrivate url stargazerCount}}`
+	var out struct {
+		Repository *repoNode `json:"repository"`
+	}
+	if err := p.graphql(ctx, query, map[string]interface{}{"owner": owner, "name": name}, &out); err != nil {
+		return err
+	}
+	if out.Repository == nil || out.Repository.IsPrivate {
+		return fmt.Errorf("%s not found", p.config.ExtraRepo)
+	}
+	repo := out.Repository.toRepo()
+	if p.config.ExtraRepoDescription != "" {
+		repo.Description = p.config.ExtraRepoDescription
+	}
+	d.Repos = append(d.Repos, repo)
+	return nil
+}
+
+// latestPublicCommit finds the user's newest commit on the default branch of the public repos they committed to recently.
+func (p *Profile) latestPublicCommit(ctx context.Context, login, userID string, from, to time.Time) (*Commit, error) {
+	const query = `query($login:String!,$id:ID!,$from:DateTime!,$to:DateTime!){user(login:$login){contributionsCollection(from:$from,to:$to){
+commitContributionsByRepository(maxRepositories:25){repository{nameWithOwner isPrivate defaultBranchRef{target{... on Commit{
+history(first:1,author:{id:$id}){nodes{oid messageHeadline committedDate url}}}}}}}}}}`
+	var out struct {
+		User struct {
+			ContributionsCollection struct {
+				CommitContributionsByRepository []struct {
+					Repository struct {
+						NameWithOwner    string `json:"nameWithOwner"`
+						IsPrivate        bool   `json:"isPrivate"`
+						DefaultBranchRef *struct {
+							Target struct {
+								History struct {
+									Nodes []struct {
+										OID             string    `json:"oid"`
+										MessageHeadline string    `json:"messageHeadline"`
+										CommittedDate   time.Time `json:"committedDate"`
+										URL             string    `json:"url"`
+									} `json:"nodes"`
+								} `json:"history"`
+							} `json:"target"`
+						} `json:"defaultBranchRef"`
+					} `json:"repository"`
+				} `json:"commitContributionsByRepository"`
+			} `json:"contributionsCollection"`
+		} `json:"user"`
+	}
+	err := p.graphql(ctx, query, map[string]interface{}{
+		"login": login, "id": userID, "from": from.Format(time.RFC3339), "to": to.Format(time.RFC3339),
+	}, &out)
+	if err != nil {
+		return nil, err
+	}
+	profileRepo := login + "/" + login
 	var latest *Commit
-	for _, full := range repos {
-		owner, name, ok := strings.Cut(full, "/")
-		if !ok {
+	for _, c := range out.User.ContributionsCollection.CommitContributionsByRepository {
+		r := c.Repository
+		if r.IsPrivate || r.DefaultBranchRef == nil || strings.EqualFold(r.NameWithOwner, profileRepo) {
 			continue
 		}
-		repo, _, err := p.gh.Repositories.Get(ctx, owner, name)
-		if err != nil || repo.GetPrivate() {
-			continue
-		}
-		commits, _, err := p.gh.Repositories.ListCommits(ctx, owner, name, &github.CommitsListOptions{
-			Author:      login,
-			ListOptions: github.ListOptions{PerPage: 1},
-		})
-		if err != nil || len(commits) == 0 {
-			continue
-		}
-		c := commits[0]
-		when := c.GetCommit().GetCommitter().GetDate().UTC()
-		if latest != nil && !when.After(latest.When) {
-			continue
-		}
-		latest = &Commit{
-			Repo:    full,
-			SHA:     c.GetSHA(),
-			Message: strings.SplitN(c.GetCommit().GetMessage(), "\n", 2)[0],
-			When:    when,
-			URL:     c.GetHTMLURL(),
+		for _, n := range r.DefaultBranchRef.Target.History.Nodes {
+			if latest == nil || n.CommittedDate.After(latest.When) {
+				latest = &Commit{Repo: r.NameWithOwner, SHA: n.OID, Message: n.MessageHeadline, When: n.CommittedDate.UTC(), URL: n.URL}
+			}
 		}
 	}
 	return latest, nil
 }
 
-// newestFollower returns the login of the most recent follower: the API lists followers oldest first.
+// newestFollower returns the login of the most recent follower: the REST API lists followers oldest first.
 func (p *Profile) newestFollower(ctx context.Context, login string, count int) (string, error) {
 	if count == 0 {
 		return "", nil
@@ -386,8 +402,7 @@ func (p *Profile) newestFollower(ctx context.Context, login string, count int) (
 		return "", fmt.Errorf("failed to list followers: %w", err)
 	}
 	if len(list) == 0 && page > 1 {
-		list, _, err = p.gh.Users.ListFollowers(ctx, login, &github.ListOptions{PerPage: 100, Page: page - 1})
-		if err != nil {
+		if list, _, err = p.gh.Users.ListFollowers(ctx, login, &github.ListOptions{PerPage: 100, Page: page - 1}); err != nil {
 			return "", fmt.Errorf("failed to list followers: %w", err)
 		}
 	}
