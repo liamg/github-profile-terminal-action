@@ -50,10 +50,12 @@ const svgStyle = `text{font-family:'STM',ui-monospace,SFMono-Regular,Menlo,monos
 	`@keyframes draw{from{stroke-dashoffset:1}}@keyframes fade{from{opacity:0}}` +
 	`@media (prefers-reduced-motion:reduce){.tr,.dot{animation:none}}`
 
-func svgOpen(b *strings.Builder, w, h int, label string, pal Palette) {
+func svgOpen(b *strings.Builder, w, h int, label string, pal Palette, background bool) {
 	fmt.Fprintf(b, `<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d" role="img" aria-label="%s">`, w, h, w, h, esc(label))
 	fmt.Fprintf(b, `<title>%s</title><style>%s%s</style>`, esc(label), fontFace, svgStyle)
-	fmt.Fprintf(b, `<rect width="%d" height="%d" rx="8" fill="%s"/>`, w, h, pal.BG)
+	if background {
+		fmt.Fprintf(b, `<rect width="%d" height="%d" rx="8" fill="%s"/>`, w, h, pal.BG)
+	}
 }
 
 func esc(s string) string { return html.EscapeString(s) }
@@ -185,7 +187,7 @@ const (
 
 func renderActivity(d *Data, pal Palette, collectingSince string) string {
 	var b strings.Builder
-	svgOpen(&b, actW, actH, activityAlt(d), pal)
+	svgOpen(&b, actW, actH, activityAlt(d), pal, true)
 
 	text(&b, chX, 42, 13, pal.Muted, "", fmt.Sprintf("%s · per day · %s – %s",
 		d.Login, strings.ToUpper(d.Start.Format("2 Jan")), strings.ToUpper(d.End.Format("2 Jan"))))
@@ -343,14 +345,25 @@ func activityAlt(d *Data) string {
 
 const repoW, repoH = 440, 118
 
-func renderRepoCard(r Repo, login string, pal Palette) string {
+// repoGutter is transparent space on a card's inner side, so two cards placed side by side at 50% each
+// line up with the full-width images above and below, with a gap between them that matches the line gap
+// GitHub leaves under each row of images.
+const repoGutter = 4
+
+// renderRepoCard draws a repo card for the left (column 0) or right (column 1) of a two-column grid.
+func renderRepoCard(r Repo, login string, pal Palette, column int) string {
 	var b strings.Builder
 	desc := clean(r.Description)
 	label := r.Name
 	if desc != "" {
 		label += ": " + desc
 	}
-	svgOpen(&b, repoW, repoH, label, pal)
+	svgOpen(&b, repoW+repoGutter, repoH, label, pal, false)
+	if column == 1 {
+		fmt.Fprintf(&b, `<g transform="translate(%d 0)">`, repoGutter)
+	} else {
+		b.WriteString(`<g>`)
+	}
 	fmt.Fprintf(&b, `<rect x=".5" y=".5" width="%d" height="%d" rx="6" fill="%s" stroke="%s"/>`, repoW-1, repoH-1, pal.Panel, pal.Border)
 
 	count := short(r.Stars)
@@ -384,7 +397,7 @@ func renderRepoCard(r Repo, login string, pal Palette) string {
 			text(&b, float64(repoW-14), 104, 12, pal.Muted, "end", fmt.Sprintf("quiet for %dd", Days))
 		}
 	}
-	b.WriteString(`</svg>`)
+	b.WriteString(`</g></svg>`)
 	return b.String()
 }
 
@@ -399,7 +412,7 @@ type Post struct {
 
 func renderPostCard(p Post, pal Palette) string {
 	var b strings.Builder
-	svgOpen(&b, postW, postH, p.Date+" "+p.Title, pal)
+	svgOpen(&b, postW, postH, p.Date+" "+p.Title, pal, false)
 	fmt.Fprintf(&b, `<rect x=".5" y=".5" width="%d" height="%d" rx="6" fill="%s" stroke="%s"/>`, postW-1, postH-1, pal.Panel, pal.Border)
 	text(&b, 14, 28, 13, pal.Amber, "", p.Date)
 	titleX := 14 + float64(len(p.Date))*13*charW + 16
