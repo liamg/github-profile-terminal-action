@@ -340,3 +340,21 @@ func renderPostCard(p Post, pal Palette) string {
 	b.WriteString(`</svg>`)
 	return b.String()
 }
+
+const headingH = 30
+
+// renderHeading draws a section heading in the same style as the graph labels: a label, a rule, and a note on the right.
+func renderHeading(label, note string, pal Palette) string {
+	var b strings.Builder
+	svgOpen(&b, postW, headingH, label, pal, false)
+	text(&b, 2, 20, 13, pal.Amber, "", label)
+	ruleStart := 2 + float64(len([]rune(label)))*13*charW + 12
+	ruleEnd := float64(postW - 2)
+	if note != "" {
+		text(&b, postW-2, 20, 12, pal.Muted, "end", note)
+		ruleEnd -= float64(len([]rune(note)))*12*charW + 12
+	}
+	fmt.Fprintf(&b, `<line x1="%.1f" y1="15.5" x2="%.1f" y2="15.5" stroke="%s"/>`, ruleStart, ruleEnd, pal.Border)
+	b.WriteString(`</svg>`)
+	return b.String()
+}

@@ -89,6 +89,13 @@ func (p *Profile) Generate(ctx context.Context, dir string) error {
 
 	if len(posts) > 0 {
 		md.WriteString("<p>\n")
+		site := "https://" + posts[0].Host
+		for _, pal := range []Palette{Dark, Light} {
+			if err := write("heading-posts-"+pal.Name+".svg", renderHeading("LATEST POSTS", posts[0].Host, pal)); err != nil {
+				return err
+			}
+		}
+		fmt.Fprintf(&md, "<a href=\"%s\">%s</a>\n", attr(site), picture("heading-posts", "Latest posts", "100%"))
 		for i, post := range posts {
 			base := fmt.Sprintf("post-%d", i+1)
 			for _, pal := range []Palette{Dark, Light} {
