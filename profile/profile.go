@@ -2,6 +2,8 @@ package profile
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/url"
 	"os"
@@ -65,8 +67,14 @@ func (p *Profile) Generate(ctx context.Context, dir string) error {
 	}
 
 	written := map[string]bool{"state.json": true}
+	versions := map[string]string{}
+	picture := func(base, alt, width string) string {
+		return pictureTag(base, alt, width, versions[base+"-light.svg"], versions[base+"-dark.svg"])
+	}
 	write := func(file, content string) error {
 		written[file] = true
+		sum := sha256.Sum256([]byte(content))
+		versions[file] = hex.EncodeToString(sum[:4])
 		return os.WriteFile(filepath.Join(assets, file), []byte(content), 0o644)
 	}
 
@@ -134,9 +142,11 @@ func (p *Profile) Generate(ctx context.Context, dir string) error {
 	return os.WriteFile(filepath.Join(dir, "README.md"), []byte(md.String()), 0o644)
 }
 
-func picture(base, alt, width string) string {
-	return fmt.Sprintf(`<picture><source media="(prefers-color-scheme: light)" srcset="%s/%s-light.svg"><img alt="%s" src="%[1]s/%[2]s-dark.svg" width="%[4]s"></picture>`,
-		assetsDir, attr(base), attr(alt), width)
+// pictureTag shows the dark or light version of an image to match the viewer's theme. The version query string
+// changes whenever the image does, so GitHub's image cache never serves a stale copy.
+func pictureTag(base, alt, width, lightVersion, darkVersion string) string {
+	return fmt.Sprintf(`<picture><source media="(prefers-color-scheme: light)" srcset="%s/%s-light.svg?v=%s"><img alt="%s" src="%[1]s/%[2]s-dark.svg?v=%[5]s" width="%[6]s"></picture>`,
+		assetsDir, attr(base), lightVersion, attr(alt), darkVersion, width)
 }
 
 func attr(s string) string { return esc(s) }
