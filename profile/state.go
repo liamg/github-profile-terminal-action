@@ -4,15 +4,17 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"sort"
 	"time"
 )
 
-// State is persisted in the profile repo between runs. GitHub does not say when someone followed you,
-// so follower counts are recorded on each run and compared day to day.
+// State is persisted in the profile repo between runs.
 type State struct {
-	// FollowerCounts maps a UTC date to the follower count last seen on that day.
-	FollowerCounts map[string]int `json:"follower_counts"`
-	LatestFollower *SeenFollower  `json:"latest_follower,omitempty"`
+	// StarCounts maps a UTC date to the total stars last seen on that day. It is only used when the token
+	// can't read star history, so stars per day are worked out from one day's total to the next.
+	StarCounts map[string]int `json:"star_counts,omitempty"`
+	// LatestFollower remembers when the newest follower was first seen, as GitHub doesn't say when someone followed.
+	LatestFollower *SeenFollower `json:"latest_follower,omitempty"`
 }
 
 type SeenFollower struct {
@@ -23,7 +25,7 @@ type SeenFollower struct {
 const keepDays = 120
 
 func loadState(path string) (*State, error) {
-	st := &State{FollowerCounts: map[string]int{}}
+	st := &State{}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return st, nil
@@ -33,9 +35,6 @@ func loadState(path string) (*State, error) {
 	}
 	if err := json.Unmarshal(data, st); err != nil {
 		return nil, err
-	}
-	if st.FollowerCounts == nil {
-		st.FollowerCounts = map[string]int{}
 	}
 	return st, nil
 }
@@ -48,26 +47,45 @@ func (s *State) save(path string) error {
 	return os.WriteFile(path, append(data, '\n'), 0o644)
 }
 
-func (s *State) recordFollowers(now time.Time, count int, newest string) {
-	s.FollowerCounts[now.Format(dateKey)] = count
+func (s *State) recordStars(now time.Time, total int) {
+	if s.StarCounts == nil {
+		s.StarCounts = map[string]int{}
+	}
+	s.StarCounts[now.Format(dateKey)] = total
 	cutoff := now.AddDate(0, 0, -keepDays).Format(dateKey)
-	for k := range s.FollowerCounts {
+	for k := range s.StarCounts {
 		if k < cutoff {
-			delete(s.FollowerCounts, k)
+			delete(s.StarCounts, k)
 		}
 	}
+}
+
+// firstStarDate is the earliest day with a recorded star total.
+func (s *State) firstStarDate() string {
+	keys := make([]string, 0, len(s.StarCounts))
+	for k := range s.StarCounts {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	if len(keys) == 0 {
+		return ""
+	}
+	return keys[0]
+}
+
+func (s *State) recordNewestFollower(now time.Time, newest string) {
 	if newest != "" && (s.LatestFollower == nil || s.LatestFollower.Login != newest) {
 		s.LatestFollower = &SeenFollower{Login: newest, Seen: now}
 	}
 }
 
-// followerDeltas returns the net change in followers per day, where both that day and the day before were recorded.
-func (s *State) followerDeltas(start time.Time, days int) Series {
+// deltas returns the change per day in a recorded total, for days where both that day and the day before were recorded.
+func deltas(counts map[string]int, start time.Time, days int) Series {
 	out := make(Series, days)
 	for i := range out {
 		day := start.AddDate(0, 0, i)
-		cur, ok1 := s.FollowerCounts[day.Format(dateKey)]
-		prev, ok2 := s.FollowerCounts[day.AddDate(0, 0, -1).Format(dateKey)]
+		cur, ok1 := counts[day.Format(dateKey)]
+		prev, ok2 := counts[day.AddDate(0, 0, -1).Format(dateKey)]
 		if ok1 && ok2 {
 			v := cur - prev
 			out[i] = &v

@@ -40,12 +40,6 @@ type Commit struct {
 	URL     string
 }
 
-type Star struct {
-	Login string
-	Repo  string
-	When  time.Time
-}
-
 type Follower struct {
 	Login  string
 	Number int
@@ -63,10 +57,11 @@ type Data struct {
 
 	Contributions Series
 	Stars         Series
-	NewFollowers  Series
+	// StarsSince is set when star history isn't readable with the token, so stars per day are worked out
+	// from totals recorded on each run, starting on this date.
+	StarsSince string
 
 	LatestCommit   *Commit
-	LatestStar     *Star
 	LatestFollower *Follower
 }
 
@@ -83,26 +78,39 @@ func (p *Profile) collect(ctx context.Context, login string, st *State) (*Data, 
 		return nil, err
 	}
 
-	starsByDay, err := p.stars(ctx, login, d)
-	if err != nil {
-		return nil, err
-	}
-	d.Stars = make(Series, Days)
-	for i := range d.Stars {
-		v := starsByDay[start.AddDate(0, 0, i).Format(dateKey)]
-		d.Stars[i] = &v
+	if starsByDay, err := p.starHistory(ctx, login, d); err == nil {
+		d.Stars = make(Series, Days)
+		for i := range d.Stars {
+			v := starsByDay[start.AddDate(0, 0, i).Format(dateKey)]
+			d.Stars[i] = &v
+		}
+	} else {
+		// The default Actions token can't read stargazers of other repos, so fall back to daily totals.
+		fmt.Printf("Star history unavailable (%s): using recorded totals instead\n", err)
+		total, err := p.totalStars(ctx, login)
+		if err != nil {
+			return nil, err
+		}
+		st.recordStars(now, total)
+		d.Stars = deltas(st.StarCounts, start, Days)
+		d.StarsSince = st.firstStarDate()
 	}
 
-	if d.LatestCommit, err = p.latestPublicCommit(ctx, login, userID, start, now); err != nil {
-		fmt.Printf("Warning: could not find latest commit: %s\n", err)
+	var err2 error
+	if d.LatestCommit, err2 = p.latestPublicCommit(ctx, login, userID, start, now); err2 != nil || d.LatestCommit == nil {
+		if err2 != nil {
+			fmt.Printf("Latest commit via GraphQL failed (%s): trying the events feed\n", err2)
+		}
+		if d.LatestCommit, err2 = p.latestCommitFromEvents(ctx, login); err2 != nil {
+			fmt.Printf("Warning: could not find latest commit: %s\n", err2)
+		}
 	}
 
 	newest, err := p.newestFollower(ctx, login, d.Followers)
 	if err != nil {
 		fmt.Printf("Warning: could not find newest follower: %s\n", err)
 	}
-	st.recordFollowers(now, d.Followers, newest)
-	d.NewFollowers = st.followerDeltas(start, Days)
+	st.recordNewestFollower(now, newest)
 	if st.LatestFollower != nil {
 		d.LatestFollower = &Follower{Login: st.LatestFollower.Login, Number: d.Followers, Seen: st.LatestFollower.Seen}
 	}
@@ -171,9 +179,6 @@ type stargazerPage struct {
 	} `json:"pageInfo"`
 	Edges []struct {
 		StarredAt time.Time `json:"starredAt"`
-		Node      struct {
-			Login string `json:"login"`
-		} `json:"node"`
 	} `json:"edges"`
 }
 
@@ -188,10 +193,11 @@ type repoNode struct {
 }
 
 // stargazers newest first: nested in the repo list only a few are fetched per repo, as GitHub slows down quickly with more.
-const stargazersFragment = `stargazers(first:$n,after:$after,orderBy:{field:STARRED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} edges{starredAt node{login}}}`
+const stargazersFragment = `stargazers(first:$n,after:$after,orderBy:{field:STARRED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} edges{starredAt}}`
 
-// stars counts the stars received per day across the user's public, non-fork repos within the window.
-func (p *Profile) stars(ctx context.Context, login string, d *Data) (map[string]int, error) {
+// starHistory counts the stars received per day across the user's public, non-fork repos within the window.
+// It needs a token that can read other repos' stargazers.
+func (p *Profile) starHistory(ctx context.Context, login string, d *Data) (map[string]int, error) {
 	const query = `query($login:String!,$cursor:String,$n:Int!,$after:String){user(login:$login){
 repositories(first:20,after:$cursor,ownerAffiliations:OWNER,privacy:PUBLIC,isFork:false,orderBy:{field:STARGAZERS,direction:DESC}){
 pageInfo{hasNextPage endCursor}
@@ -248,9 +254,6 @@ func (p *Profile) countStars(ctx context.Context, node repoNode, d *Data, byDay 
 				continue
 			}
 			byDay[when.Format(dateKey)]++
-			if d.LatestStar == nil || when.After(d.LatestStar.When) {
-				d.LatestStar = &Star{Login: e.Node.Login, Repo: node.Owner.Login + "/" + node.Name, When: when}
-			}
 		}
 		if reachedStart || !page.PageInfo.HasNextPage {
 			return nil
@@ -338,4 +341,63 @@ func (p *Profile) newestFollower(ctx context.Context, login string, count int) (
 		return "", nil
 	}
 	return list[len(list)-1].GetLogin(), nil
+}
+
+// totalStars adds up the stars on the user's public, non-fork repos. This works with the default Actions token.
+func (p *Profile) totalStars(ctx context.Context, login string) (int, error) {
+	var total int
+	opts := &github.RepositoryListOptions{Type: "owner", ListOptions: github.ListOptions{PerPage: 100}}
+	for {
+		repos, resp, err := p.gh.Repositories.List(ctx, login, opts)
+		if err != nil {
+			return 0, fmt.Errorf("failed to list repositories: %w", err)
+		}
+		for _, r := range repos {
+			if !r.GetPrivate() && !r.GetFork() {
+				total += r.GetStargazersCount()
+			}
+		}
+		if resp.NextPage == 0 {
+			return total, nil
+		}
+		opts.Page = resp.NextPage
+	}
+}
+
+// latestCommitFromEvents finds the newest pushed commit in the user's public events feed, which only covers public repos.
+func (p *Profile) latestCommitFromEvents(ctx context.Context, login string) (*Commit, error) {
+	events, _, err := p.gh.Activity.ListEventsPerformedByUser(ctx, login, true, &github.ListOptions{PerPage: 100})
+	if err != nil {
+		return nil, fmt.Errorf("failed to list public events: %w", err)
+	}
+	profileRepo := login + "/" + login
+	for _, ev := range events {
+		if ev.GetType() != "PushEvent" || !ev.GetPublic() || strings.EqualFold(ev.GetRepo().GetName(), profileRepo) {
+			continue
+		}
+		payload, err := ev.ParsePayload()
+		if err != nil {
+			continue
+		}
+		push, ok := payload.(*github.PushEvent)
+		if !ok || push.GetHead() == "" {
+			continue
+		}
+		owner, name, ok := strings.Cut(ev.GetRepo().GetName(), "/")
+		if !ok {
+			continue
+		}
+		c, _, err := p.gh.Repositories.GetCommit(ctx, owner, name, push.GetHead(), nil)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read commit %s in %s: %w", push.GetHead(), ev.GetRepo().GetName(), err)
+		}
+		return &Commit{
+			Repo:    ev.GetRepo().GetName(),
+			SHA:     c.GetSHA(),
+			Message: strings.SplitN(c.GetCommit().GetMessage(), "\n", 2)[0],
+			When:    c.GetCommit().GetCommitter().GetDate().UTC(),
+			URL:     c.GetHTMLURL(),
+		}, nil
+	}
+	return nil, nil
 }

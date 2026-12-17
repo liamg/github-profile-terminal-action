@@ -2,7 +2,7 @@ name: Github Profile Terminal
 description: Generates a GitHub profile README with an activity graphic and latest posts
 inputs:
   token:
-    description: Fine-grained personal access token with read-only access to public repositories
+    description: secrets.GITHUB_TOKEN, or a fine-grained token with read-only access to public repositories for full star history
     required: true
   feed_url:
     description: RSS/Atom feed to use for latest posts

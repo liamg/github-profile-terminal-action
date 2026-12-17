@@ -153,14 +153,14 @@ func commas(n int) string {
 // ----- activity graphic -----
 
 const (
-	actW, actH       = 900, 560
-	chX, chW, chH    = 32, 586, 150
+	actW, actH       = 900, 460
+	chX, chW, chH    = 32, 586, 180
 	cardX, cardW     = 638, 230
 	chTop, chGap     = 60, 10
 	padT, padB, padX = 34.0, 14.0, 14.0
 )
 
-func renderActivity(d *Data, pal Palette, collectingSince string) string {
+func renderActivity(d *Data, pal Palette) string {
 	var b strings.Builder
 	svgOpen(&b, actW, actH, activityAlt(d), pal, true)
 
@@ -175,13 +175,15 @@ func renderActivity(d *Data, pal Palette, collectingSince string) string {
 	}
 	chans := []channel{
 		{"CONTRIBUTIONS", d.Contributions, pal.Green, "no data"},
-		{"STARS RECEIVED", d.Stars, pal.Amber, "no data"},
-		{"NEW FOLLOWERS", d.NewFollowers, pal.Cyan, "collecting data since " + collectingSince},
+		{"STARS RECEIVED", d.Stars, pal.Amber, "no stars this month"},
+	}
+	if d.StarsSince != "" {
+		chans[1].empty = "collecting data since " + prettyDate(d.StarsSince)
 	}
 	for i, c := range chans {
 		y := float64(chTop + i*(chH+chGap))
 		fmt.Fprintf(&b, `<rect x="%d.5" y="%.1f" width="%d" height="%d" rx="6" fill="%s" stroke="%s"/>`, chX, y+0.5, chW-1, chH-1, pal.Panel, pal.Border)
-		for _, gy := range []float64{50, 100} {
+		for _, gy := range []float64{chH / 3, chH * 2 / 3} {
 			fmt.Fprintf(&b, `<line x1="%d" y1="%.1f" x2="%d" y2="%.1f" stroke="%s"/>`, chX+1, y+gy, chX+chW-1, y+gy, pal.Grid)
 		}
 		for _, gx := range []float64{0.25, 0.5, 0.75} {
@@ -225,14 +227,9 @@ func renderActivity(d *Data, pal Palette, collectingSince string) string {
 		if len(sha) > 7 {
 			sha = sha[:7]
 		}
-		cards = append(cards, card{"LAST COMMIT", c.When.Format("2 Jan 15:04"), c.Repo, wrap(sha+" "+c.Message, bodyChars, 4), pal.Green})
+		cards = append(cards, card{"LAST COMMIT", c.When.Format("2 Jan 15:04"), c.Repo, wrap(sha+" "+c.Message, bodyChars, 5), pal.Green})
 	} else {
 		cards = append(cards, card{"LAST COMMIT", "", "none yet", nil, pal.Green})
-	}
-	if s := d.LatestStar; s != nil {
-		cards = append(cards, card{"LAST STAR", s.When.Format("2 Jan 15:04"), "@" + s.Login, wrap("starred "+s.Repo, bodyChars, 4), pal.Amber})
-	} else {
-		cards = append(cards, card{"LAST STAR", "", "none this month", nil, pal.Amber})
 	}
 	if f := d.LatestFollower; f != nil {
 		cards = append(cards, card{"LAST FOLLOWER", "seen " + f.Seen.Format("2 Jan"), "@" + f.Login, []string{"follower #" + commas(f.Number)}, pal.Cyan})
@@ -306,9 +303,6 @@ func activityAlt(d *Data) string {
 	parts := []string{fmt.Sprintf("Last %d days: %s contributions, %s stars received", Days, commas(d.Contributions.Total()), commas(d.Stars.Total()))}
 	if c := d.LatestCommit; c != nil {
 		parts = append(parts, fmt.Sprintf("latest public commit to %s: %s", c.Repo, c.Message))
-	}
-	if s := d.LatestStar; s != nil {
-		parts = append(parts, fmt.Sprintf("latest star from @%s on %s", s.Login, s.Repo))
 	}
 	if f := d.LatestFollower; f != nil {
 		parts = append(parts, fmt.Sprintf("newest follower @%s", f.Login))
