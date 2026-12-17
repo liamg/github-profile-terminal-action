@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -58,7 +59,12 @@ func (p *Profile) graphqlOnce(ctx context.Context, query string, vars map[string
 		return false, fmt.Errorf("failed to decode graphql response (status %d): %w", resp.StatusCode, err)
 	}
 	if len(envelope.Errors) > 0 {
-		return false, fmt.Errorf("graphql error: %s", envelope.Errors[0].Message)
+		msg := envelope.Errors[0].Message
+		if strings.Contains(msg, "Resource not accessible by integration") {
+			return false, fmt.Errorf("graphql error: %s: the default GITHUB_TOKEN can't read your other repositories, "+
+				"so pass a fine-grained personal access token with read-only access to public repositories as the token input", msg)
+		}
+		return false, fmt.Errorf("graphql error: %s", msg)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return false, fmt.Errorf("graphql request failed with status %d", resp.StatusCode)

@@ -36,16 +36,20 @@ jobs:
     - uses: actions/checkout@v4
     - uses: liamg/github-profile-terminal-action@v2
       with:
-        token: ${{ secrets.GITHUB_TOKEN }}
+        token: ${{ secrets.PROFILE_TOKEN }}
         feed_url: https://www.liam-galvin.co.uk/feed.xml
         twitter_username: liam_galvin
 ```
+
+### Token
+
+The default `GITHUB_TOKEN` can only see the profile repository itself, so it can't read your other repositories' stars. Create a [fine-grained personal access token](https://github.com/settings/personal-access-tokens/new) with **Repository access: Public repositories (read-only)** and no other permissions, then save it as a secret named `PROFILE_TOKEN` in your profile repository. The generated files are still pushed using the workflow's own `GITHUB_TOKEN`.
 
 ### Inputs
 
 | Input | Description |
 |---|---|
-| `token` | GitHub token. The default `secrets.GITHUB_TOKEN` is enough. |
+| `token` | A fine-grained personal access token with read-only access to public repositories (see above). |
 | `feed_url` | RSS/Atom feed for latest posts. |
 | `twitter_username` | X/Twitter username to link to. |
 | `extra_repo` | An extra repository to show that isn't owned by you, e.g. `org/repo`. |
