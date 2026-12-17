@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"fmt"
 	"html"
-	"math"
 	"regexp"
 	"strings"
 	"unicode"
@@ -134,19 +133,6 @@ func clean(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-func starPath(cx, cy, r float64) string {
-	var pts []string
-	for i := 0; i < 10; i++ {
-		rr := r
-		if i%2 == 1 {
-			rr = r * 0.45
-		}
-		a := -math.Pi/2 + float64(i)*math.Pi/5
-		pts = append(pts, fmt.Sprintf("%.1f,%.1f", cx+rr*math.Cos(a), cy+rr*math.Sin(a)))
-	}
-	return "M" + strings.Join(pts, " L") + "Z"
-}
-
 func commas(n int) string {
 	s := fmt.Sprintf("%d", n)
 	neg := strings.HasPrefix(s, "-")
@@ -162,17 +148,6 @@ func commas(n int) string {
 		r = "-" + r
 	}
 	return r
-}
-
-func short(n int) string {
-	switch {
-	case n >= 10000:
-		return fmt.Sprintf("%.0fk", float64(n)/1000)
-	case n >= 1000:
-		return fmt.Sprintf("%.1fk", float64(n)/1000)
-	default:
-		return fmt.Sprintf("%d", n)
-	}
 }
 
 // ----- activity graphic -----
@@ -342,64 +317,6 @@ func activityAlt(d *Data) string {
 }
 
 // ----- cards -----
-
-const repoW, repoH = 440, 118
-
-// repoGutter is transparent space on a card's inner side, so two cards placed side by side at 50% each
-// line up with the full-width images above and below, with a gap between them that matches the line gap
-// GitHub leaves under each row of images.
-const repoGutter = 4
-
-// renderRepoCard draws a repo card for the left (column 0) or right (column 1) of a two-column grid.
-func renderRepoCard(r Repo, login string, pal Palette, column int) string {
-	var b strings.Builder
-	desc := clean(r.Description)
-	label := r.Name
-	if desc != "" {
-		label += ": " + desc
-	}
-	svgOpen(&b, repoW+repoGutter, repoH, label, pal, false)
-	if column == 1 {
-		fmt.Fprintf(&b, `<g transform="translate(%d 0)">`, repoGutter)
-	} else {
-		b.WriteString(`<g>`)
-	}
-	fmt.Fprintf(&b, `<rect x=".5" y=".5" width="%d" height="%d" rx="6" fill="%s" stroke="%s"/>`, repoW-1, repoH-1, pal.Panel, pal.Border)
-
-	count := short(r.Stars)
-	countX := float64(repoW - 14)
-	text(&b, countX, 30, 15, pal.Head, "end", count)
-	starX := countX - float64(len(count))*15*charW - 10
-	fmt.Fprintf(&b, `<path d="%s" fill="%s"/>`, starPath(starX, 25, 7), pal.Amber)
-
-	nameChars := int((starX - 14 - 20) / (17 * charW))
-	text(&b, 14, 30, 17, pal.Green, "", fit(r.Name, nameChars))
-
-	for i, line := range wrap(desc, chars(repoW-28, 13), 2) {
-		text(&b, 14, 55+float64(i)*18, 13, pal.Body, "", line)
-	}
-
-	var meta []string
-	if r.Language != "" {
-		meta = append(meta, r.Language)
-	}
-	if !strings.EqualFold(r.Owner, login) {
-		meta = append(meta, r.Owner)
-	}
-	if r.Archived {
-		meta = append(meta, "archived")
-	}
-	text(&b, 14, 104, 12, pal.Muted, "", strings.Join(meta, " · "))
-	if r.RecentStars != nil {
-		if *r.RecentStars > 0 {
-			text(&b, float64(repoW-14), 104, 12, pal.Amber, "end", fmt.Sprintf("+%d in %dd", *r.RecentStars, Days))
-		} else {
-			text(&b, float64(repoW-14), 104, 12, pal.Muted, "end", fmt.Sprintf("quiet for %dd", Days))
-		}
-	}
-	b.WriteString(`</g></svg>`)
-	return b.String()
-}
 
 const postW, postH = 900, 44
 

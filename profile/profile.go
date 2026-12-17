@@ -16,7 +16,6 @@ import (
 
 const (
 	assetsDir = "assets"
-	maxRepos  = 8
 	maxPosts  = 4
 )
 
@@ -87,34 +86,6 @@ func (p *Profile) Generate(ctx context.Context, dir string) error {
 		}
 	}
 	md.WriteString(picture("activity", activityAlt(d), "100%") + "\n\n")
-
-	repos := d.Repos
-	if len(repos) > maxRepos {
-		repos = repos[:maxRepos]
-	}
-	if len(repos) > 0 {
-		md.WriteString("<p>\n")
-		for i, r := range repos {
-			column := i % 2
-			base := "repo-" + r.Owner + "-" + r.Name
-			for _, pal := range []Palette{Dark, Light} {
-				if err := write(base+"-"+pal.Name+".svg", renderRepoCard(r, d.Login, pal, column)); err != nil {
-					return err
-				}
-			}
-			alt := r.Name
-			if desc := clean(r.Description); desc != "" {
-				alt += ": " + desc
-			}
-			alt += fmt.Sprintf(" (%d stars)", r.Stars)
-			// no whitespace between the two cards of a row: a space would push the second one onto the next line
-			fmt.Fprintf(&md, "<a href=\"%s\">%s</a>", attr(r.URL), picture(base, alt, "50%"))
-			if column == 1 || i == len(repos)-1 {
-				md.WriteString("\n")
-			}
-		}
-		md.WriteString("</p>\n\n")
-	}
 
 	if len(posts) > 0 {
 		md.WriteString("<p>\n")

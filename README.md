@@ -7,10 +7,9 @@ This is the code that generates my [profile README.md](https://github.com/liamg)
 It generates:
 
 - an activity graphic: contributions, stars received and new followers per day over the last 30 days, alongside your latest public commit, latest stargazer and newest follower
-- a card for each of your most starred repositories
 - a card for each of your latest blog posts, from an RSS/Atom feed
 
-Everything is an SVG in light and dark versions, chosen to match the viewer's GitHub theme. Each card is its own link.
+Everything is an SVG in light and dark versions, chosen to match the viewer's GitHub theme. Each post card is its own link. Your pinned repositories already appear on your profile below the README, so there are no repository cards.
 
 ## Usage
 
@@ -52,8 +51,6 @@ The default `GITHUB_TOKEN` can only see the profile repository itself, so it can
 | `token` | A fine-grained personal access token with read-only access to public repositories (see above). |
 | `feed_url` | RSS/Atom feed for latest posts. |
 | `twitter_username` | X/Twitter username to link to. |
-| `extra_repo` | An extra repository to show that isn't owned by you, e.g. `org/repo`. |
-| `extra_repo_description` | Description to use for the extra repository. |
 
 ### Notes
 

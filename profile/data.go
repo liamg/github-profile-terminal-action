@@ -3,7 +3,6 @@ package profile
 import (
 	"context"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
@@ -53,17 +52,6 @@ type Follower struct {
 	Seen   time.Time
 }
 
-type Repo struct {
-	Owner       string
-	Name        string
-	Description string
-	Language    string
-	Archived    bool
-	Stars       int
-	RecentStars *int // nil when not measured
-	URL         string
-}
-
 type Data struct {
 	Login     string
 	Name      string
@@ -80,8 +68,6 @@ type Data struct {
 	LatestCommit   *Commit
 	LatestStar     *Star
 	LatestFollower *Follower
-
-	Repos []Repo
 }
 
 const dateKey = "2006-01-02"
@@ -97,7 +83,7 @@ func (p *Profile) collect(ctx context.Context, login string, st *State) (*Data, 
 		return nil, err
 	}
 
-	starsByDay, err := p.reposAndStars(ctx, login, d)
+	starsByDay, err := p.stars(ctx, login, d)
 	if err != nil {
 		return nil, err
 	}
@@ -106,11 +92,6 @@ func (p *Profile) collect(ctx context.Context, login string, st *State) (*Data, 
 		v := starsByDay[start.AddDate(0, 0, i).Format(dateKey)]
 		d.Stars[i] = &v
 	}
-
-	if err := p.extraRepo(ctx, d); err != nil {
-		fmt.Printf("Warning: could not load extra repo: %s\n", err)
-	}
-	sort.SliceStable(d.Repos, func(i, j int) bool { return d.Repos[i].Stars > d.Repos[j].Stars })
 
 	if d.LatestCommit, err = p.latestPublicCommit(ctx, login, userID, start, now); err != nil {
 		fmt.Printf("Warning: could not find latest commit: %s\n", err)
@@ -201,41 +182,20 @@ type repoNode struct {
 	Owner struct {
 		Login string `json:"login"`
 	} `json:"owner"`
-	Description     string `json:"description"`
-	PrimaryLanguage *struct {
-		Name string `json:"name"`
-	} `json:"primaryLanguage"`
-	IsArchived     bool          `json:"isArchived"`
 	IsPrivate      bool          `json:"isPrivate"`
-	URL            string        `json:"url"`
 	StargazerCount int           `json:"stargazerCount"`
 	Stargazers     stargazerPage `json:"stargazers"`
-}
-
-func (r repoNode) toRepo() Repo {
-	repo := Repo{
-		Owner:       r.Owner.Login,
-		Name:        r.Name,
-		Description: r.Description,
-		Archived:    r.IsArchived,
-		Stars:       r.StargazerCount,
-		URL:         r.URL,
-	}
-	if r.PrimaryLanguage != nil {
-		repo.Language = r.PrimaryLanguage.Name
-	}
-	return repo
 }
 
 // stargazers newest first: nested in the repo list only a few are fetched per repo, as GitHub slows down quickly with more.
 const stargazersFragment = `stargazers(first:$n,after:$after,orderBy:{field:STARRED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} edges{starredAt node{login}}}`
 
-// reposAndStars loads the user's public, non-fork repos and every star they received within the window.
-func (p *Profile) reposAndStars(ctx context.Context, login string, d *Data) (map[string]int, error) {
+// stars counts the stars received per day across the user's public, non-fork repos within the window.
+func (p *Profile) stars(ctx context.Context, login string, d *Data) (map[string]int, error) {
 	const query = `query($login:String!,$cursor:String,$n:Int!,$after:String){user(login:$login){
 repositories(first:20,after:$cursor,ownerAffiliations:OWNER,privacy:PUBLIC,isFork:false,orderBy:{field:STARGAZERS,direction:DESC}){
 pageInfo{hasNextPage endCursor}
-nodes{name owner{login} description primaryLanguage{name} isArchived isPrivate url stargazerCount ` + stargazersFragment + `}}}}`
+nodes{name owner{login} isPrivate stargazerCount ` + stargazersFragment + `}}}}`
 
 	byDay := map[string]int{}
 	var cursor *string
@@ -262,13 +222,9 @@ nodes{name owner{login} description primaryLanguage{name} isArchived isPrivate u
 			if node.StargazerCount == 0 {
 				reachedUnstarred = true
 			}
-			recent, err := p.countStars(ctx, node, d, byDay)
-			if err != nil {
+			if err := p.countStars(ctx, node, d, byDay); err != nil {
 				return nil, err
 			}
-			repo := node.toRepo()
-			repo.RecentStars = &recent
-			d.Repos = append(d.Repos, repo)
 		}
 		if !out.User.Repositories.PageInfo.HasNextPage || reachedUnstarred {
 			break
@@ -280,10 +236,9 @@ nodes{name owner{login} description primaryLanguage{name} isArchived isPrivate u
 }
 
 // countStars counts a repo's stars within the window (stargazers come newest first), fetching more pages when needed.
-func (p *Profile) countStars(ctx context.Context, node repoNode, d *Data, byDay map[string]int) (int, error) {
+func (p *Profile) countStars(ctx context.Context, node repoNode, d *Data, byDay map[string]int) error {
 	const query = `query($owner:String!,$name:String!,$n:Int!,$after:String){repository(owner:$owner,name:$name){` + stargazersFragment + `}}`
 	page := node.Stargazers
-	var count int
 	for {
 		reachedStart := false
 		for _, e := range page.Edges {
@@ -293,13 +248,12 @@ func (p *Profile) countStars(ctx context.Context, node repoNode, d *Data, byDay 
 				continue
 			}
 			byDay[when.Format(dateKey)]++
-			count++
 			if d.LatestStar == nil || when.After(d.LatestStar.When) {
 				d.LatestStar = &Star{Login: e.Node.Login, Repo: node.Owner.Login + "/" + node.Name, When: when}
 			}
 		}
 		if reachedStart || !page.PageInfo.HasNextPage {
-			return count, nil
+			return nil
 		}
 		var out struct {
 			Repository struct {
@@ -308,36 +262,10 @@ func (p *Profile) countStars(ctx context.Context, node repoNode, d *Data, byDay 
 		}
 		err := p.graphql(ctx, query, map[string]interface{}{"owner": node.Owner.Login, "name": node.Name, "n": 100, "after": page.PageInfo.EndCursor}, &out)
 		if err != nil {
-			return 0, fmt.Errorf("failed to load stargazers for %s: %w", node.Name, err)
+			return fmt.Errorf("failed to load stargazers for %s: %w", node.Name, err)
 		}
 		page = out.Repository.Stargazers
 	}
-}
-
-func (p *Profile) extraRepo(ctx context.Context, d *Data) error {
-	if p.config.ExtraRepo == "" {
-		return nil
-	}
-	owner, name, ok := strings.Cut(p.config.ExtraRepo, "/")
-	if !ok {
-		return fmt.Errorf("extra_repo should look like owner/name, got %q", p.config.ExtraRepo)
-	}
-	const query = `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){name owner{login} description primaryLanguage{name} isArchived isPrivate url stargazerCount}}`
-	var out struct {
-		Repository *repoNode `json:"repository"`
-	}
-	if err := p.graphql(ctx, query, map[string]interface{}{"owner": owner, "name": name}, &out); err != nil {
-		return err
-	}
-	if out.Repository == nil || out.Repository.IsPrivate {
-		return fmt.Errorf("%s not found", p.config.ExtraRepo)
-	}
-	repo := out.Repository.toRepo()
-	if p.config.ExtraRepoDescription != "" {
-		repo.Description = p.config.ExtraRepoDescription
-	}
-	d.Repos = append(d.Repos, repo)
-	return nil
 }
 
 // latestPublicCommit finds the user's newest commit on the default branch of the public repos they committed to recently.

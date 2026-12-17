@@ -1,5 +1,5 @@
 name: Github Profile Terminal
-description: Generates a GitHub profile README with an activity graphic, repository cards and latest posts
+description: Generates a GitHub profile README with an activity graphic and latest posts
 inputs:
   token:
     description: Fine-grained personal access token with read-only access to public repositories
@@ -11,10 +11,10 @@ inputs:
     description: X/Twitter username to link to
     required: false
   extra_repo:
-    description: Extra repo to show (outside of your user), e.g. org/repo
+    description: Deprecated and ignored (repository cards were removed)
     required: false
   extra_repo_description:
-    description: Description to use for the extra repo
+    description: Deprecated and ignored (repository cards were removed)
     required: false
   theme:
     description: Deprecated and ignored. Light and dark versions are always generated.
