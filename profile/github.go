@@ -10,18 +10,15 @@ import (
 	"golang.org/x/oauth2"
 )
 
-func newGithubClient(conf *config.Config) *github.Client {
+func newGithubClient(conf *config.Config) (*github.Client, string) {
 	var tc *http.Client
 	token := conf.Context.Token
 	if token == "" {
 		token = os.Getenv("GITHUB_TOKEN")
 	}
 	if token != "" {
-		ctx := context.Background()
-		ts := oauth2.StaticTokenSource(
-			&oauth2.Token{AccessToken: token},
-		)
-		tc = oauth2.NewClient(ctx, ts)
+		ts := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: token})
+		tc = oauth2.NewClient(context.Background(), ts)
 	}
-	return github.NewClient(tc)
+	return github.NewClient(tc), token
 }

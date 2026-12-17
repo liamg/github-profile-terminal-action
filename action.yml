@@ -1,23 +1,23 @@
 name: Github Profile Terminal
-description: ""
+description: Generates a GitHub profile README with an activity graphic, repository cards and latest posts
 inputs:
+  token:
+    description: GitHub token (the default secrets.GITHUB_TOKEN is enough)
+    required: true
   feed_url:
-    description: RSS feed to use for latest posts
-    required: false
-  theme:
-    description: Theme (dark or light)
+    description: RSS/Atom feed to use for latest posts
     required: false
   twitter_username:
-    description: Twitter username for follow button
+    description: X/Twitter username to link to
     required: false
-  token:
-    description: github token
-    required: true
   extra_repo:
-    description: Extra repo to show (outside of your user)
+    description: Extra repo to show (outside of your user), e.g. org/repo
     required: false
   extra_repo_description:
-    description: Description of the extra repo
+    description: Description to use for the extra repo
+    required: false
+  theme:
+    description: Deprecated and ignored. Light and dark versions are always generated.
     required: false
 
 runs:

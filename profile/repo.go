@@ -3,33 +3,32 @@ package profile
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/google/go-github/v43/github"
 )
 
-func (p *Profile) getOwnedRepos(ctx context.Context) ([]*github.Repository, error) {
+// getOwnedRepos lists the user's public repositories.
+func (p *Profile) getOwnedRepos(ctx context.Context, login string) ([]*github.Repository, error) {
 	var all []*github.Repository
-	page := 1
-	username := strings.Split(p.config.Context.Repository, "/")[0]
+	opts := &github.RepositoryListOptions{
+		Type:        "owner",
+		Sort:        "updated",
+		ListOptions: github.ListOptions{PerPage: 100},
+	}
 	for {
-		ownedRepos, resp, err := p.gh.Repositories.List(ctx, username, &github.RepositoryListOptions{
-			Visibility:  "all",
-			Affiliation: "owner",
-			Sort:        "updated",
-			ListOptions: github.ListOptions{
-				PerPage: 100,
-				Page:    page,
-			},
-		})
+		repos, resp, err := p.gh.Repositories.List(ctx, login, opts)
 		if err != nil {
 			return nil, fmt.Errorf("github api error while retrieving owned repos: %w", err)
 		}
-		all = append(all, ownedRepos...)
+		for _, r := range repos {
+			if !r.GetPrivate() {
+				all = append(all, r)
+			}
+		}
 		if resp.NextPage == 0 {
 			break
 		}
-		page++
+		opts.Page = resp.NextPage
 	}
 	return all, nil
 }
