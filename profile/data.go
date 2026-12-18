@@ -86,7 +86,7 @@ func (p *Profile) collect(ctx context.Context, login string, st *State) (*Data, 
 		}
 	} else {
 		// The default Actions token can't read stargazers of other repos, so fall back to daily totals.
-		fmt.Printf("Star history unavailable (%s): using recorded totals instead\n", err)
+		fmt.Println("Star history needs a token that can read your other repositories: using recorded star totals instead")
 		total, err := p.totalStars(ctx, login)
 		if err != nil {
 			return nil, err
@@ -106,11 +106,11 @@ func (p *Profile) collect(ctx context.Context, login string, st *State) (*Data, 
 		}
 	}
 
-	newest, err := p.newestFollower(ctx, login, d.Followers)
-	if err != nil {
-		fmt.Printf("Warning: could not find newest follower: %s\n", err)
+	if followers, err := p.allFollowers(ctx, login); err != nil {
+		fmt.Printf("Warning: could not list followers: %s\n", err)
+	} else {
+		st.recordFollowers(now, followers)
 	}
-	st.recordNewestFollower(now, newest)
 	if st.LatestFollower != nil {
 		d.LatestFollower = &Follower{Login: st.LatestFollower.Login, Number: d.Followers, Seen: st.LatestFollower.Seen}
 	}
@@ -322,25 +322,24 @@ history(first:1,author:{id:$id}){nodes{oid messageHeadline committedDate url}}}}
 	return latest, nil
 }
 
-// newestFollower returns the login of the most recent follower: the REST API lists followers oldest first.
-func (p *Profile) newestFollower(ctx context.Context, login string, count int) (string, error) {
-	if count == 0 {
-		return "", nil
-	}
-	page := (count + 99) / 100
-	list, _, err := p.gh.Users.ListFollowers(ctx, login, &github.ListOptions{PerPage: 100, Page: page})
-	if err != nil {
-		return "", fmt.Errorf("failed to list followers: %w", err)
-	}
-	if len(list) == 0 && page > 1 {
-		if list, _, err = p.gh.Users.ListFollowers(ctx, login, &github.ListOptions{PerPage: 100, Page: page - 1}); err != nil {
-			return "", fmt.Errorf("failed to list followers: %w", err)
+// allFollowers lists every follower's login. GitHub's lists aren't in the order people followed, so new
+// followers are found by comparing this with the list saved on the previous run.
+func (p *Profile) allFollowers(ctx context.Context, login string) ([]string, error) {
+	var out []string
+	opts := &github.ListOptions{PerPage: 100}
+	for {
+		list, resp, err := p.gh.Users.ListFollowers(ctx, login, opts)
+		if err != nil {
+			return nil, fmt.Errorf("failed to list followers: %w", err)
 		}
+		for _, u := range list {
+			out = append(out, u.GetLogin())
+		}
+		if resp.NextPage == 0 {
+			return out, nil
+		}
+		opts.Page = resp.NextPage
 	}
-	if len(list) == 0 {
-		return "", nil
-	}
-	return list[len(list)-1].GetLogin(), nil
 }
 
 // totalStars adds up the stars on the user's public, non-fork repos. This works with the default Actions token.

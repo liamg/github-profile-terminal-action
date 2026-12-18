@@ -15,6 +15,8 @@ type State struct {
 	StarCounts map[string]int `json:"star_counts,omitempty"`
 	// LatestFollower remembers when the newest follower was first seen, as GitHub doesn't say when someone followed.
 	LatestFollower *SeenFollower `json:"latest_follower,omitempty"`
+	// Followers is every follower's login at the last run, so the next run can tell who is new.
+	Followers []string `json:"followers,omitempty"`
 }
 
 type SeenFollower struct {
@@ -73,10 +75,26 @@ func (s *State) firstStarDate() string {
 	return keys[0]
 }
 
-func (s *State) recordNewestFollower(now time.Time, newest string) {
-	if newest != "" && (s.LatestFollower == nil || s.LatestFollower.Login != newest) {
-		s.LatestFollower = &SeenFollower{Login: newest, Seen: now}
+// recordFollowers compares the current followers with the last run's. Anyone new becomes the latest follower,
+// dated now. The first run only saves the list, as it can't tell who is new.
+func (s *State) recordFollowers(now time.Time, current []string) {
+	if len(current) == 0 {
+		return
 	}
+	if len(s.Followers) > 0 {
+		known := make(map[string]bool, len(s.Followers))
+		for _, l := range s.Followers {
+			known[l] = true
+		}
+		for i := len(current) - 1; i >= 0; i-- {
+			if !known[current[i]] {
+				s.LatestFollower = &SeenFollower{Login: current[i], Seen: now}
+				break
+			}
+		}
+	}
+	s.Followers = append([]string(nil), current...)
+	sort.Strings(s.Followers)
 }
 
 // deltas returns the change per day in a recorded total, for days where both that day and the day before were recorded.
