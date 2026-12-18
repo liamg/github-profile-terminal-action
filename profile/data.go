@@ -3,6 +3,7 @@ package profile
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -97,13 +98,19 @@ func (p *Profile) collect(ctx context.Context, login string, st *State) (*Data, 
 	}
 
 	var err2 error
-	if d.LatestCommit, err2 = p.latestPublicCommit(ctx, login, userID, start, now); err2 != nil || d.LatestCommit == nil {
-		if err2 != nil {
-			fmt.Printf("Latest commit via GraphQL failed (%s): trying the events feed\n", err2)
-		}
-		if d.LatestCommit, err2 = p.latestCommitFromEvents(ctx, login); err2 != nil {
-			fmt.Printf("Warning: could not find latest commit: %s\n", err2)
-		}
+	// Pushes to any branch come from the public events feed; commits on default branches from GraphQL, which
+	// sees further back than the feed's 90 days. Show whichever is newer.
+	fromBranches, err2 := p.latestPublicCommit(ctx, login, userID, start, now)
+	if err2 != nil {
+		fmt.Printf("Warning: could not read default branch commits: %s\n", err2)
+	}
+	fromEvents, err3 := p.latestCommitFromEvents(ctx, login)
+	if err3 != nil {
+		fmt.Printf("Warning: could not read the public events feed: %s\n", err3)
+	}
+	d.LatestCommit = fromBranches
+	if fromEvents != nil && (d.LatestCommit == nil || fromEvents.When.After(d.LatestCommit.When)) {
+		d.LatestCommit = fromEvents
 	}
 
 	if followers, err := p.allFollowers(ctx, login); err != nil {
@@ -369,7 +376,12 @@ func (p *Profile) latestCommitFromEvents(ctx context.Context, login string) (*Co
 	if err != nil {
 		return nil, fmt.Errorf("failed to list public events: %w", err)
 	}
+	// The feed isn't strictly in time order.
+	sort.SliceStable(events, func(a, b int) bool {
+		return events[a].GetCreatedAt().After(events[b].GetCreatedAt())
+	})
 	profileRepo := login + "/" + login
+	tried := 0
 	for _, ev := range events {
 		if ev.GetType() != "PushEvent" || !ev.GetPublic() || strings.EqualFold(ev.GetRepo().GetName(), profileRepo) {
 			continue
@@ -386,9 +398,13 @@ func (p *Profile) latestCommitFromEvents(ctx context.Context, login string) (*Co
 		if !ok {
 			continue
 		}
+		if tried++; tried > 5 {
+			break
+		}
+		// The commit can be gone, for example when its branch was deleted unmerged: try the next push.
 		c, _, err := p.gh.Repositories.GetCommit(ctx, owner, name, push.GetHead(), nil)
 		if err != nil {
-			return nil, fmt.Errorf("failed to read commit %s in %s: %w", push.GetHead(), ev.GetRepo().GetName(), err)
+			continue
 		}
 		return &Commit{
 			Repo:    ev.GetRepo().GetName(),
